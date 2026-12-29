@@ -464,6 +464,84 @@ td.btns .btn{margin:1px}
 <div id="toasts"></div>
 <script>
 /* =====================================================================
+ *  FIREBASE 설정 — GitHub Pages 등 Claude 밖에서 '함께하기'를 쓰려면
+ *  Firebase 콘솔의 firebaseConfig 값을 아래에 붙여넣으세요.
+ *  비워 두면 Claude 안에서만 함께하기가 동작합니다.
+ * ===================================================================== */
+window.FB_CONFIG = {
+  apiKey: "AIzaSyDsvVTO4pfLXg1_95GKsfeBJT3tePMp7ms",
+  authDomain: "janbul-641be.firebaseapp.com",
+  projectId: "janbul-641be",
+  storageBucket: "janbul-641be.firebasestorage.app",
+  messagingSenderId: "907751893782",
+  appId: "1:907751893782:web:5e1a47d852a5cd8c56be37"
+};
+/* 같은 Firebase로 여러 세계를 따로 쓰려면 주소 끝에 #방이름 을 붙이세요. (예: .../mang/#friends) */
+window.fbInit = async function () {
+  const C = window.FB_CONFIG;
+  if (!C || !C.projectId || !C.apiKey) return null;
+  const load = src => new Promise((ok, no) => { const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = no; document.head.appendChild(s); });
+  const V = '10.12.2';
+  await load(`https://www.gstatic.com/firebasejs/${V}/firebase-app-compat.js`);
+  await load(`https://www.gstatic.com/firebasejs/${V}/firebase-firestore-compat.js`);
+  const app = firebase.apps.length ? firebase.app() : firebase.initializeApp(C);
+  const fs = firebase.firestore(app);
+  const room = (decodeURIComponent(location.hash.slice(1)) || 'main').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40) || 'main';
+  const P = p => `rooms/${room}/${p}`;
+  const code = e => { const c = e && e.code; return c === 'permission-denied' ? 'invalid_argument' : c === 'resource-exhausted' ? 'quota_exceeded' : c === 'unavailable' ? 'unavailable' : (c || 'unavailable'); };
+  const err = e => { const x = new Error(e && e.message || 'firebase error'); x.code = code(e); return x; };
+  const enc = d => { const o = { _j: JSON.stringify(d) }; if (typeof d.at === 'number') o.at = d.at; return o; };
+  const dec = raw => raw ? (typeof raw._j === 'string' ? JSON.parse(raw._j) : raw) : undefined;
+  const wrapDoc = s => { let cache; return { id: s.id, exists: !!s.exists, data: () => s.exists ? (cache || (cache = dec(s.data()))) : undefined, metadata: { fromCache: !!(s.metadata && s.metadata.fromCache), hasPendingWrites: !!(s.metadata && s.metadata.hasPendingWrites) } }; };
+  const wrapQ = q => { const docs = q.docs.map(wrapDoc); return { docs, size: docs.length, empty: !docs.length, docChanges: () => q.docChanges().map(c => ({ type: c.type, doc: wrapDoc(c.doc), oldIndex: c.oldIndex, newIndex: c.newIndex })), metadata: { fromCache: !!q.metadata.fromCache, hasPendingWrites: !!q.metadata.hasPendingWrites } }; };
+  const docRef = path => {
+    const r = fs.doc(P(path));
+    return {
+      id: r.id, path,
+      get: () => r.get().then(wrapDoc, e => { throw err(e); }),
+      set: d => r.set(enc(d)).catch(e => { throw err(e); }),
+      update: async d => { const s = await r.get().catch(e => { throw err(e); }); if (!s.exists) { const x = new Error('missing'); x.code = 'invalid_argument'; throw x; } await r.set(enc(Object.assign({}, dec(s.data()), d))).catch(e => { throw err(e); }); },
+      delete: () => r.delete().catch(e => { throw err(e); }),
+      onSnapshot: (next, bad) => r.onSnapshot({ includeMetadataChanges: false }, s => next(wrapDoc(s)), e => bad && bad(err(e))),
+      acquire: async ({ holder, ttlMs }) => {
+        const ttl = Math.min(600000, Math.max(1000, ttlMs || 30000));
+        try {
+          return await fs.runTransaction(async tx => {
+            const s = await tx.get(r), now = Date.now(), v = s.exists ? s.data() : null;
+            if (v && v.holder !== holder && (v.exp || 0) > now) return { acquired: false, expiresAt: new Date(v.exp).toISOString() };
+            tx.set(r, { holder, exp: now + ttl });
+            return { acquired: true, holder, expiresAt: new Date(now + ttl).toISOString() };
+          });
+        } catch (e) { throw err(e); }
+      }
+    };
+  };
+  const query = q => ({
+    where: (f, op, v) => query(q.where(f, op, v)),
+    orderBy: (f, dir) => query(q.orderBy(f, dir || 'asc')),
+    limit: n => query(q.limit(n)),
+    get: () => q.get().then(wrapQ, e => { throw err(e); }),
+    onSnapshot: (next, bad) => q.onSnapshot(s => next(wrapQ(s)), e => bad && bad(err(e)))
+  });
+  const db = {
+    doc: docRef,
+    collection: path => { const c = fs.collection(P(path)); return Object.assign(query(c), { path, doc: id => docRef(path + '/' + (id || c.doc().id)), add: d => c.add(enc(d)).then(ref => ({ id: ref.id }), e => { throw err(e); }) }); }
+  };
+  let id = null;
+  try { id = localStorage.getItem('zg_fb_uid'); if (!id) { id = 'u' + Math.random().toString(36).slice(2, 12); localStorage.setItem('zg_fb_uid', id); } } catch (e) { id = 'u' + Math.random().toString(36).slice(2, 12); }
+  const user = {
+    id: async () => id,
+    isOwner: async () => { try { return localStorage.getItem('zg_fb_owner_' + room) === '1'; } catch (e) { return false; } },
+    can: async () => true,
+    profiles: async () => ({})
+  };
+  // 연결 확인 (규칙·설정이 틀리면 여기서 실패)
+  await fs.doc(P('players/_ping')).get();
+  return { db, user, room };
+};
+</script>
+<script>
+/* =====================================================================
  *  GAME_DATA — 게임 기본 데이터
  *  직업·특성·성격·구역·장소·아이템·거점·시설·레시피를 여기서 추가/수정할 수 있습니다.
  *  (이벤트는 아래 EVENTS 배열, 스크립트 후반부에 있습니다)
@@ -3284,12 +3362,17 @@ function jclone(o) { return JSON.parse(JSON.stringify(o, (k, v) => (k.startsWith
 /* ---------- 초기화 ---------- */
 async function netInit() {
   // 게시된 페이지에서만 공유 저장소를 쓸 수 있다
-  for (let i = 0; i < 30 && !(window.claude && window.claude.use); i++) await new Promise(r => setTimeout(r, 100));
-  if (!(window.claude && window.claude.use)) { NET.avail = false; render(); return; }
   const timeout = (ms) => new Promise(r => setTimeout(() => r(null), ms));
+  let fbA = null;
+  if (window.FB_CONFIG && window.FB_CONFIG.projectId) { try { fbA = await Promise.race([window.fbInit(), timeout(12000)]); } catch (e) { fbA = null; NET.fbErr = (e && e.code) || 'error'; } if (!fbA && !NET.fbErr) NET.fbErr = 'timeout'; }
+  if (!fbA) {
+    for (let i = 0; i < 30 && !(window.claude && window.claude.use); i++) await new Promise(r => setTimeout(r, 100));
+    if (!(window.claude && window.claude.use)) { NET.avail = false; render(); return; }
+  }
   try {
-    const db = await Promise.race([window.claude.use('db'), timeout(10000)]);
-    const user = await Promise.race([window.claude.use('user'), timeout(5000)]);
+    const db = fbA ? fbA.db : await Promise.race([window.claude.use('db'), timeout(10000)]);
+    const user = fbA ? fbA.user : await Promise.race([window.claude.use('user'), timeout(5000)]);
+    if (fbA) { NET.fb = true; NET.room = fbA.room; }
     const id = user ? await user.id() : null;
     if (!db || !id) { NET.avail = false; render(); return; }
     NET.db = db; NET.user = user; NET.uid = id;
@@ -3352,6 +3435,7 @@ async function createWorld(fromSolo) {
   if (fromSolo) { const sv = loadSave(); if (!sv) { toast('혼자 하던 저장이 없다.', 'bad'); return; } st = migrate(sv); st.survivors.forEach(s => { if (!s.owner) s.owner = NET.uid; }); st.lastReal = Date.now(); }
   else { st = newState(); st.speed = 12; }
   st.shared = true; st.gm = NET.uid;
+  if (NET.fb) { try { localStorage.setItem('zg_fb_owner_' + NET.room, '1'); } catch (e) { } NET.isOwner = true; }
   S = st; NET.isHost = true; NET.hostSince = Date.now();
   await enterShared();
   NET.dirty = true; await netSave(true);
@@ -3659,7 +3743,7 @@ function renderTitle() {
 function sharedTitleHtml() {
   let body;
   if (NET.avail === null) body = '<p class="muted">공유 저장소에 연결하는 중…</p>';
-  else if (!NET.avail) body = '<p class="small muted">이 화면에서는 함께하기를 쓸 수 없습니다. claude.ai에 게시된 페이지를 로그인한 상태로 열어야 합니다.</p>';
+  else if (!NET.avail) body = (window.FB_CONFIG && window.FB_CONFIG.projectId) ? `<p class="small muted">함께하기 서버(Firebase)에 연결하지 못했습니다${NET.fbErr ? ' (' + esc(NET.fbErr) + ')' : ''}. 설정값과 Firestore 규칙을 확인해 주세요.</p>` : '<p class="small muted">이 화면에서는 함께하기를 쓸 수 없습니다. Firebase 설정을 넣거나, claude.ai에 게시된 페이지를 로그인한 상태로 열어야 합니다.</p>';
   else if (NET.main === undefined) body = `<p class="muted">공유 세계를 확인하는 중…${NET.stale ? ' 연결이 느립니다.' : ''}</p>`;
   else if (NET.main) {
     const m = NET.main; const n = (m.survivors || []).filter(x => !x.dead).length;
@@ -3668,7 +3752,7 @@ function sharedTitleHtml() {
       <div class="btn-col"><button class="btn primary big" data-act="joinWorld">세계에 들어가기</button></div>`;
   } else body = `<p class="small muted">아직 공유 세계가 없습니다. 세계를 연 사람이 GM이 됩니다.</p>
       <div class="btn-col"><button class="btn primary" data-act="createWorld">새 세계 열기</button></div>`;
-  return `<h3>함께하기</h3>${body}<p class="small muted">초대받은 사람들이 같은 세계에서 각자 한 명의 캐릭터로 살아갑니다. 참가자는 Claude에 로그인하고 참여자(Contributor) 이상으로 초대받아야 해요.</p>`;
+  return `<h3>함께하기</h3>${body}<p class="small muted">초대받은 사람들이 같은 세계에서 각자 한 명의 캐릭터로 살아갑니다. ${NET.fb ? '이 링크를 받은 사람은 누구나 계정 없이 들어올 수 있어요.' + (NET.room && NET.room !== 'main' ? ' (방: ' + esc(NET.room) + ')' : '') : '참가자는 Claude에 로그인하고 참여자(Contributor) 이상으로 초대받아야 해요.'}</p>`;
 }
 function renderNoChar() {
   const dead = S.survivors.filter(s => s.dead && (!shared() || s.owner === NET.uid));
